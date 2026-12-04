@@ -105,6 +105,10 @@ try {
     elseif ($uri === '/mobile/schools' && $method === 'GET') MobileController::schools();
     elseif (preg_match('#^/mobile/schools/([A-Za-z0-9_-]+)$#', $uri, $mm) && $method === 'GET') MobileController::school($mm[1]);
 
+    // Central mobile login (PUBLIC — resolves the tenant from the email domain,
+    // authenticates in that school's DB, returns a token + the school to target).
+    elseif ($uri === '/mobile/auth/login' && $method === 'POST') MobileController::login();
+
     // Auth (public)
     elseif ($uri === '/auth/login'  && $method === 'POST') HqAuth::login();
     elseif ($uri === '/auth/verify' && $method === 'POST') HqAuth::verify();

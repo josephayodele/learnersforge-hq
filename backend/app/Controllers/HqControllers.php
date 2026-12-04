@@ -606,4 +606,129 @@ class MobileController {
         if (!$s) respond(null, 404, 'School not found');
         respond(['slug' => $s['slug'], 'name' => $s['name'], 'color' => $s['color'], 'status' => $s['status']] + self::urls($s['domain'], $s['api_base_url']));
     }
+
+    // ── Central login ────────────────────────────────────────────────────────
+    // POST /mobile/auth/login  { email, password }
+    // The app does not need to know which school a user belongs to: HQ resolves
+    // the tenant from the email domain, authenticates INSIDE that school's own
+    // database (the exact SQL the instances use, via SchoolDB::with), and returns
+    // a token that is replayed directly against the school's own API — base64 of
+    // the school user id — plus the school's api_base so the app knows where to
+    // send every call after login.
+    public static function login(): void {
+        $b     = body();
+        $ident = trim($b['email'] ?? $b['identifier'] ?? '');
+        $pass  = (string) ($b['password'] ?? '');
+        if ($ident === '' || $pass === '') respond(null, 422, 'Email and password are required');
+
+        $domain = self::emailDomain($ident);
+        if ($domain === null) {
+            // A bare Student ID / username has no domain to resolve a school from.
+            respond(null, 422, 'Enter your full school email (e.g. you@yourschool.ng).');
+        }
+        $school = self::schoolForDomain($domain);
+        if (!$school) {
+            respond(null, 404, "We couldn't find your school from that email. Check the address, or contact your school administrator.");
+        }
+        if (($school['status'] ?? '') !== 'active') {
+            respond(['suspended' => true], 503, "Your school's access is currently suspended. Please contact your administrator.");
+        }
+
+        // Authenticate inside the school's own schema — identical logic to the
+        // per-school AuthController: email first, then a Student ID fallback.
+        $user = SchoolDB::with($school['db_schema'], function () use ($ident, $pass) {
+            $u = DB::one(
+                'SELECT u.*, s.name AS school_name FROM users u
+                 JOIN schools s ON s.id = u.school_id
+                 WHERE u.email = ? AND u.is_active = 1 AND u.deleted_at IS NULL',
+                [$ident]
+            );
+            if (!$u) {
+                $u = DB::one(
+                    'SELECT u.*, s.name AS school_name FROM users u
+                     JOIN schools s ON s.id = u.school_id
+                     JOIN students st ON st.user_id = u.id AND st.deleted_at IS NULL
+                     WHERE st.student_id = ? AND u.is_active = 1 AND u.deleted_at IS NULL',
+                    [$ident]
+                );
+            }
+            if (!$u || !password_verify($pass, $u['password'])) return null;
+            DB::run('UPDATE users SET last_login = NOW() WHERE id = ?', [$u['id']]);
+            unset($u['password']);
+            return $u;
+        });
+
+        if (!$user) respond(null, 401, 'Invalid credentials');
+
+        $urls = self::urls($school['domain'], $school['api_base_url']);
+        respond([
+            'token'  => base64_encode((string) $user['id']),
+            'user'   => $user,
+            'school' => [
+                'slug'     => $school['slug'],
+                'name'     => $school['name'],
+                'color'    => $school['color'],
+                'domain'   => $urls['domain'],
+                'web'      => $urls['web'],
+                'api_base' => $urls['api_base'],
+            ],
+        ]);
+    }
+
+    // The domain part of an email, lower-cased, or null if it isn't an email.
+    private static function emailDomain(string $email): ?string {
+        $e  = strtolower(trim($email));
+        $at = strrpos($e, '@');
+        if ($at === false || $at === 0 || $at === strlen($e) - 1) return null;
+        $d = trim(substr($e, $at + 1));
+        return strpos($d, '.') !== false ? $d : null;
+    }
+
+    // Find the registered school whose portal/api host matches an email domain,
+    // tolerating the portal./api./www./app. service prefixes on either side.
+    private static function schoolForDomain(string $emailDomain): ?array {
+        $rows = DB::query('SELECT slug, name, db_schema, domain, api_base_url, color, status FROM schools WHERE is_registered = 1');
+        foreach ($rows as $s) {
+            foreach (self::hostCandidates($s) as $host) {
+                if ($host === $emailDomain) return $s;
+                if (self::endsWith($host, '.' . $emailDomain)) return $s;
+                if (self::endsWith($emailDomain, '.' . $host)) return $s;
+            }
+        }
+        return null;
+    }
+
+    private static function hostCandidates(array $s): array {
+        $c = [];
+        if (!empty($s['domain'])) {
+            $c[] = strtolower(trim($s['domain']));
+            $c[] = self::baseHost($s['domain']);
+        }
+        if (!empty($s['api_base_url'])) {
+            $h = self::hostOf($s['api_base_url']);
+            $c[] = $h;
+            $c[] = self::baseHost($h);
+        }
+        return array_values(array_unique(array_filter($c)));
+    }
+
+    private static function baseHost(string $host): string {
+        $h = strtolower(trim($host));
+        foreach (['portal.', 'api.', 'www.', 'app.'] as $p) {
+            if (strncmp($h, $p, strlen($p)) === 0) { $h = substr($h, strlen($p)); break; }
+        }
+        return $h;
+    }
+
+    private static function hostOf(string $url): string {
+        $u = strtolower(trim($url));
+        $u = preg_replace('#^https?://#', '', $u);
+        $slash = strpos($u, '/');
+        return $slash === false ? $u : substr($u, 0, $slash);
+    }
+
+    private static function endsWith(string $haystack, string $needle): bool {
+        $ln = strlen($needle);
+        return $ln > 0 && $ln <= strlen($haystack) && substr($haystack, -$ln) === $needle;
+    }
 }
