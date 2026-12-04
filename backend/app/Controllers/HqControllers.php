@@ -609,12 +609,17 @@ class MobileController {
 
     // ── Central login ────────────────────────────────────────────────────────
     // POST /mobile/auth/login  { email, password }
-    // The app does not need to know which school a user belongs to: HQ resolves
-    // the tenant from the email domain, authenticates INSIDE that school's own
-    // database (the exact SQL the instances use, via SchoolDB::with), and returns
-    // a token that is replayed directly against the school's own API — base64 of
-    // the school user id — plus the school's api_base so the app knows where to
-    // send every call after login.
+    // The app does not need to know which school a user belongs to. HQ resolves
+    // the tenant and authenticates INSIDE that school's own database (the same
+    // email-or-Student-ID SQL the instances use, via SchoolDB::with), then returns
+    // a token replayed directly against the school's own API — base64 of the
+    // school user id — plus the school's api_base so the app knows where to call.
+    //
+    // Resolution order:
+    //  1) Fast path — an email on a school's own domain is that school's user.
+    //  2) Fallback — an email on a personal domain (gmail, etc.), as staff and
+    //     parents often have, matches no school domain, so HQ searches EVERY
+    //     registered school's database for that email + password.
     public static function login(): void {
         $b     = body();
         $ident = trim($b['email'] ?? $b['identifier'] ?? '');
@@ -626,17 +631,50 @@ class MobileController {
             // A bare Student ID / username has no domain to resolve a school from.
             respond(null, 422, 'Enter your full school email (e.g. you@yourschool.ng).');
         }
+
+        // 1) Fast path: the email is on a school's own domain → that is their school.
         $school = self::schoolForDomain($domain);
-        if (!$school) {
-            respond(null, 404, "We couldn't find your school from that email. Check the address, or contact your school administrator.");
-        }
-        if (($school['status'] ?? '') !== 'active') {
-            respond(['suspended' => true], 503, "Your school's access is currently suspended. Please contact your administrator.");
+        if ($school) {
+            if (($school['status'] ?? '') !== 'active') {
+                respond(['suspended' => true], 503, "Your school's access is currently suspended. Please contact your administrator.");
+            }
+            $user = self::authInSchema($school['db_schema'], $ident, $pass);
+            if (!$user) respond(null, 401, 'Invalid credentials');
+            self::respondLogin($school, $user);
         }
 
-        // Authenticate inside the school's own schema — identical logic to the
-        // per-school AuthController: email first, then a Student ID fallback.
-        $user = SchoolDB::with($school['db_schema'], function () use ($ident, $pass) {
+        // 2) Personal-domain email (staff/parents): search every registered school.
+        $active = [];
+        $suspendedMatch = false;
+        foreach (self::registeredSchools() as $s) {
+            try {
+                $user = self::authInSchema($s['db_schema'], $ident, $pass);
+            } catch (\Throwable $e) {
+                continue; // one school's DB hiccup must not block a login elsewhere
+            }
+            if (!$user) continue;
+            if (($s['status'] ?? '') === 'active') $active[] = ['school' => $s, 'user' => $user];
+            else $suspendedMatch = true;
+        }
+        if (count($active) === 1) {
+            self::respondLogin($active[0]['school'], $active[0]['user']);
+        }
+        if (count($active) > 1) {
+            // The same email + password exists at more than one school (very rare).
+            $opts = array_map(fn($m) => ['slug' => $m['school']['slug'], 'name' => $m['school']['name']], $active);
+            respond(['schools' => $opts], 409, 'This email is registered at more than one school. Please contact your administrator.');
+        }
+        if ($suspendedMatch) {
+            respond(['suspended' => true], 503, "Your school's access is currently suspended. Please contact your administrator.");
+        }
+        respond(null, 401, 'Invalid credentials');
+    }
+
+    // Authenticate a user inside one school's schema — email first, then a Student
+    // ID fallback (same logic as the per-school AuthController). Returns the user
+    // row (password stripped) on success, or null. No side effects.
+    private static function authInSchema(string $schema, string $ident, string $pass): ?array {
+        return SchoolDB::with($schema, function () use ($ident, $pass) {
             $u = DB::one(
                 'SELECT u.*, s.name AS school_name FROM users u
                  JOIN schools s ON s.id = u.school_id
@@ -653,13 +691,16 @@ class MobileController {
                 );
             }
             if (!$u || !password_verify($pass, $u['password'])) return null;
-            DB::run('UPDATE users SET last_login = NOW() WHERE id = ?', [$u['id']]);
             unset($u['password']);
             return $u;
         });
+    }
 
-        if (!$user) respond(null, 401, 'Invalid credentials');
-
+    // Record the login against the chosen school and return token + user + school.
+    private static function respondLogin(array $school, array $user): void {
+        SchoolDB::with($school['db_schema'], function () use ($user) {
+            DB::run('UPDATE users SET last_login = NOW() WHERE id = ?', [(int) $user['id']]);
+        });
         $urls = self::urls($school['domain'], $school['api_base_url']);
         respond([
             'token'  => base64_encode((string) $user['id']),
@@ -675,6 +716,10 @@ class MobileController {
         ]);
     }
 
+    private static function registeredSchools(): array {
+        return DB::query('SELECT slug, name, db_schema, domain, api_base_url, color, status FROM schools WHERE is_registered = 1');
+    }
+
     // The domain part of an email, lower-cased, or null if it isn't an email.
     private static function emailDomain(string $email): ?string {
         $e  = strtolower(trim($email));
@@ -687,8 +732,7 @@ class MobileController {
     // Find the registered school whose portal/api host matches an email domain,
     // tolerating the portal./api./www./app. service prefixes on either side.
     private static function schoolForDomain(string $emailDomain): ?array {
-        $rows = DB::query('SELECT slug, name, db_schema, domain, api_base_url, color, status FROM schools WHERE is_registered = 1');
-        foreach ($rows as $s) {
+        foreach (self::registeredSchools() as $s) {
             foreach (self::hostCandidates($s) as $host) {
                 if ($host === $emailDomain) return $s;
                 if (self::endsWith($host, '.' . $emailDomain)) return $s;
