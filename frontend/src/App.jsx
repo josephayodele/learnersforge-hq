@@ -748,6 +748,76 @@ function Audit() {
   </div>
 }
 
+/* ── Migrations (group-wide schema status across every school DB) ───────────── */
+function Migrations() {
+  const [d, setD] = useState(null)
+  const [err, setErr] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const load = useCallback(() => {
+    setLoading(true); setErr(null)
+    api.migrations().then((r) => setD(r.data)).catch((x) => setErr(x.message)).finally(() => setLoading(false))
+  }, [])
+  useEffect(() => { load() }, [load])
+
+  if (err) return <div><h1 style={{ fontSize: 22, margin: '0 0 16px' }}>Migrations</h1><Empty>{err}</Empty></div>
+  if (!d) return <Spinner />
+  const migs = d.migrations
+  const cell = (ok, key) => (
+    <td key={key} style={{ ...td, textAlign: 'center' }}>
+      <span title={ok ? 'Applied' : 'Missing — run this migration on this school'} style={{
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, borderRadius: 6,
+        background: ok ? C.greenL : C.redL, color: ok ? C.green : C.red, fontWeight: 800, fontSize: 13,
+      }}>{ok ? '✓' : '✕'}</span>
+    </td>
+  )
+  const sticky = { position: 'sticky', left: 0, background: C.surface, zIndex: 1 }
+  return <div>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, margin: '0 0 12px', flexWrap: 'wrap' }}>
+      <h1 style={{ fontSize: 22, margin: 0 }}>Migrations</h1>
+      <Btn variant="secondary" size="sm" onClick={load} disabled={loading}>{loading ? 'Checking…' : '↻ Re-check'}</Btn>
+    </div>
+    <p style={{ marginTop: 0, color: C.textMid, fontSize: 13 }}>
+      Checked live against each school's own database schema.{' '}
+      {d.pending_total === 0
+        ? <strong style={{ color: C.green }}>All {d.fully_migrated} registered school(s) are fully migrated.</strong>
+        : <strong style={{ color: C.amber }}>{d.pending_total} migration(s) still pending across {d.schools.filter((s) => s.ok && !s.all_applied).length} school(s).</strong>}
+    </p>
+    <Card style={{ padding: 0, overflow: 'auto' }}>
+      <table style={{ minWidth: 860 }}>
+        <thead><tr>
+          <th style={{ ...th, ...sticky }}>School</th>
+          {migs.map((m) => <th key={m.key} style={{ ...th, textAlign: 'center', whiteSpace: 'nowrap' }} title={m.label}>{m.key.replace(/_.*/, '')}</th>)}
+          <th style={{ ...th, textAlign: 'center' }}>Pending</th>
+        </tr></thead>
+        <tbody>
+          {d.schools.map((s) => (
+            <tr key={s.id}>
+              <td style={{ ...td, ...sticky, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: s.color || C.accent, marginRight: 8 }} />
+                {s.name}
+              </td>
+              {s.ok
+                ? migs.map((m) => cell(s.status[m.key], m.key))
+                : <td key="u" style={{ ...td, textAlign: 'center', color: C.textMuted, fontStyle: 'italic' }} colSpan={migs.length}>Unreachable</td>}
+              <td style={{ ...td, textAlign: 'center' }}>
+                {!s.ok ? <Badge color="amber">?</Badge>
+                  : s.all_applied ? <Badge color="green">Done</Badge>
+                    : <Badge color="red">{s.pending_count}</Badge>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+    <div style={{ marginTop: 14 }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.textMuted, textTransform: 'uppercase', letterSpacing: 0.3, marginBottom: 6 }}>Legend</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '4px 16px' }}>
+        {migs.map((m) => <span key={m.key} style={{ fontSize: 12, color: C.textMid }}><strong>{m.key.replace(/_.*/, '')}</strong> — {m.label}</span>)}
+      </div>
+    </div>
+  </div>
+}
+
 /* ── Shell ────────────────────────────────────────────────────────────────── */
 function Shell({ user, onLogout }) {
   const [nav, setNav] = useState('overview')
@@ -758,7 +828,7 @@ function Shell({ user, onLogout }) {
   }, [])
   const open = (id) => { setSchoolId(id); setNav('school') }
 
-  const items = [['overview', 'Overview'], ['schools', 'Schools'], ['audit', 'Audit log']]
+  const items = [['overview', 'Overview'], ['schools', 'Schools'], ['migrations', 'Migrations'], ['audit', 'Audit log']]
   return <div style={{ display: 'flex', minHeight: '100vh' }}>
     <aside style={{ width: 220, background: C.navy, color: '#fff', padding: '20px 14px', position: 'sticky', top: 0, height: '100vh', flexShrink: 0 }}>
       <div style={{ fontSize: 18, fontWeight: 800, padding: '0 8px 18px' }}>LearnersForge <span style={{ color: '#60a5fa' }}>HQ</span></div>
@@ -777,6 +847,7 @@ function Shell({ user, onLogout }) {
     <main style={{ flex: 1, padding: 28, maxWidth: 1200 }}>
       {nav === 'overview' && <Overview onOpen={open} />}
       {nav === 'schools' && <Schools onOpen={open} toast={showToast} />}
+      {nav === 'migrations' && <Migrations />}
       {nav === 'school' && schoolId && <SchoolDetail id={schoolId} onBack={() => { setNav('schools'); setSchoolId(null) }} toast={showToast} />}
       {nav === 'audit' && <Audit />}
     </main>

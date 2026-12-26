@@ -146,6 +146,74 @@ class SchoolsController {
         respond(['candidates' => $out, 'prefix' => $prefix]);
     }
 
+    // Schema/migration status for every registered school. Checks each school DB's
+    // information_schema for the objects that migrations 019–026 introduce, so HQ
+    // can see — in one matrix — which schools still need a migration run. One query
+    // per school (eight existence subqueries); unreachable schools are flagged.
+    public static function migrations(): void {
+        hqGuard();
+        // key => human label; the SQL below returns one 0/1 column per key.
+        $checks = [
+            '019_parents'           => 'Parent logins & notifications',
+            '020_results_fees'      => 'Results locked until fees paid',
+            '021_ca_class'          => 'Per-class CA components',
+            '022_report_opts'       => 'Report-card options (signature/position)',
+            '023_broadcast'         => 'Broadcast → in-app notifications',
+            '024_report_note'       => 'Report note (school-wide)',
+            '025_report_note_class' => 'Report note (per-class)',
+            '026_lesson_notes'      => 'Lesson notes',
+        ];
+        $sql =
+            "SELECT
+              (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='parent_students') AS `019_parents`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schools' AND COLUMN_NAME='results_require_fees') AS `020_results_fees`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ca_types' AND COLUMN_NAME='class_id') AS `021_ca_class`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schools' AND COLUMN_NAME='principal_signature_url') AS `022_report_opts`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='communications' AND COLUMN_NAME='sent_in_app') AS `023_broadcast`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schools' AND COLUMN_NAME='report_note_title') AS `024_report_note`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='classes' AND COLUMN_NAME='report_note_title') AS `025_report_note_class`,
+              (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='lesson_notes') AS `026_lesson_notes`";
+
+        $migrationList = [];
+        foreach ($checks as $key => $label) $migrationList[] = ['key' => $key, 'label' => $label];
+
+        $schools = DB::query('SELECT * FROM schools WHERE is_registered = 1 ORDER BY sort_order, name');
+        $per = []; $pendingTotal = 0; $reachable = 0; $fullyMigrated = 0;
+        foreach ($schools as $s) {
+            $row = ['id' => (int) $s['id'], 'slug' => $s['slug'], 'name' => $s['name'], 'color' => $s['color']];
+            try {
+                $res = SchoolDB::with($s['db_schema'], static fn() => DB::one($sql)) ?? [];
+                $status = []; $pending = [];
+                foreach ($checks as $key => $label) {
+                    $applied = (int) ($res[$key] ?? 0) > 0;
+                    $status[$key] = $applied;
+                    if (!$applied) $pending[] = $key;
+                }
+                $row['ok'] = true;
+                $row['status'] = $status;
+                $row['pending'] = $pending;
+                $row['pending_count'] = count($pending);
+                $row['all_applied'] = count($pending) === 0;
+                $pendingTotal += count($pending);
+                $reachable++;
+                if (!$pending) $fullyMigrated++;
+            } catch (\Throwable $e) {
+                $row['ok'] = false;
+                $row['error'] = 'unreachable';
+            }
+            $per[] = $row;
+        }
+
+        respond([
+            'migrations'     => $migrationList,
+            'schools'        => $per,
+            'pending_total'  => $pendingTotal,
+            'reachable'      => $reachable,
+            'fully_migrated' => $fullyMigrated,
+            'generated_at'   => date('c'),
+        ]);
+    }
+
     public static function register(): void {
         $user = hqGuard(['superadmin', 'manager']);
         $b = body();

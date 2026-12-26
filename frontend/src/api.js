@@ -33,6 +33,7 @@ export const api = {
   // schools registry
   schools: () => http.get('/schools'),
   discover: () => http.get('/schools/discover'),
+  migrations: () => http.get('/schools/migrations'),
   register: (d) => http.post('/schools', d),
   updateSchool: (id, d) => http.put(`/schools/${id}`, d),
   suspend: (id, d) => http.post(`/schools/${id}/suspend`, d),

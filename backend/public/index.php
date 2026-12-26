@@ -120,8 +120,9 @@ try {
     elseif ($uri === '/audit'    && $method === 'GET') AuditController::index();
 
     // Schools registry
-    elseif ($uri === '/schools/discover' && $method === 'GET')  SchoolsController::discover();
-    elseif ($uri === '/schools'          && $method === 'GET')  SchoolsController::index();
+    elseif ($uri === '/schools/discover'   && $method === 'GET')  SchoolsController::discover();
+    elseif ($uri === '/schools/migrations' && $method === 'GET')  SchoolsController::migrations();
+    elseif ($uri === '/schools'            && $method === 'GET')  SchoolsController::index();
     elseif ($uri === '/schools'          && $method === 'POST') SchoolsController::register();
 
     // Per-school: /schools/{id}[/sub[/{id2}]]
