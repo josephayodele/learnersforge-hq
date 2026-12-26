@@ -149,11 +149,20 @@ class SchoolsController {
     // Schema/migration status for every registered school. Checks each school DB's
     // information_schema for the objects that migrations 019–026 introduce, so HQ
     // can see — in one matrix — which schools still need a migration run. One query
-    // per school (eight existence subqueries); unreachable schools are flagged.
+    // per school (one existence subquery per migration); unreachable schools flagged.
     public static function migrations(): void {
         hqGuard();
-        // key => human label; the SQL below returns one 0/1 column per key.
+        // key => human label; the SQL below returns one 0/1 column per key. Ordered
+        // 011→026 because later migrations assume earlier tables already exist.
         $checks = [
+            '011_transport_fee'     => 'Transport fee tracking',
+            '012_staff_attendance'  => 'Staff attendance (HR)',
+            '013_assignments'       => 'Online assignments',
+            '014_communications'    => 'Communications & events',
+            '015_platform_control'  => 'Platform control (HQ suspend)',
+            '016_cgpa'              => 'CGPA grading (school)',
+            '017_cgpa_class'        => 'CGPA grading (per-class)',
+            '018_exam_time'         => 'Timed CBT exams',
             '019_parents'           => 'Parent logins & notifications',
             '020_results_fees'      => 'Results locked until fees paid',
             '021_ca_class'          => 'Per-class CA components',
@@ -165,6 +174,14 @@ class SchoolsController {
         ];
         $sql =
             "SELECT
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='student_transport' AND COLUMN_NAME='fee_paid') AS `011_transport_fee`,
+              (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='staff_attendance') AS `012_staff_attendance`,
+              (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='assignments') AS `013_assignments`,
+              (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='communications') AS `014_communications`,
+              (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='platform_control') AS `015_platform_control`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schools' AND COLUMN_NAME='cgpa_enabled') AS `016_cgpa`,
+              (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='classes' AND COLUMN_NAME='cgpa_enabled') AS `017_cgpa_class`,
+              (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='exam_attempts') AS `018_exam_time`,
               (SELECT COUNT(*) FROM information_schema.TABLES  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='parent_students') AS `019_parents`,
               (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schools' AND COLUMN_NAME='results_require_fees') AS `020_results_fees`,
               (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='ca_types' AND COLUMN_NAME='class_id') AS `021_ca_class`,
